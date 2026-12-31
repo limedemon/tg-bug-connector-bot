@@ -135,7 +135,7 @@ class GitHubVaultClient:
         if not raw:
             return None
         try:
-            return json.loads(raw.decode("utf-8"))
+            return json.loads(raw.decode("utf-8-sig"))
         except Exception as exc:
             logger.warning("Failed to parse remote bugs/state.json: %s", exc)
             return None
