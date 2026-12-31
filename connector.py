@@ -21,6 +21,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -54,19 +55,25 @@ def _vault_dir() -> Path:
     return Path(custom) if custom else DEFAULT_VAULT_DIR
 
 
-def _gh_api_get(endpoint: str) -> Optional[Dict[str, Any]]:
-    res = subprocess.run(
-        ["gh", "api", endpoint],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if res.returncode != 0:
-        if "404" in (res.stderr + res.stdout):
+def _gh_api_get(endpoint: str, retries: int = 4) -> Optional[Dict[str, Any]]:
+    last_err = ""
+    for attempt in range(retries):
+        res = subprocess.run(
+            ["gh", "api", endpoint],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode == 0:
+            return json.loads(res.stdout)
+        err_all = (res.stderr + res.stdout).strip()
+        if "404" in err_all:
             return None
-        raise RuntimeError(f"gh api GET {endpoint} failed: {res.stderr.strip()}")
-    return json.loads(res.stdout)
+        last_err = err_all
+        if attempt < retries - 1:
+            time.sleep(1.0 * (attempt + 1))
+    raise RuntimeError(f"gh api GET {endpoint} failed: {last_err}")
 
 
 def _gh_api_get_raw_bytes(repo: str, rel_path: str, branch: str) -> Tuple[Optional[bytes], Optional[str]]:
@@ -85,27 +92,33 @@ def _gh_api_get_raw_bytes(repo: str, rel_path: str, branch: str) -> Tuple[Option
     return None, sha
 
 
-def _gh_api_put_file(repo: str, rel_path: str, branch: str, content: bytes, message: str) -> None:
+def _gh_api_put_file(repo: str, rel_path: str, branch: str, content: bytes, message: str, retries: int = 4) -> None:
     clean = rel_path.replace("\\", "/").lstrip("/")
-    existing = _gh_api_get(f"repos/{repo}/contents/{clean}?ref={branch}")
-    payload: Dict[str, Any] = {
-        "message": message,
-        "content": base64.b64encode(content).decode("ascii"),
-        "branch": branch,
-    }
-    if existing and existing.get("sha"):
-        payload["sha"] = existing["sha"]
+    last_err = ""
+    for attempt in range(retries):
+        existing = _gh_api_get(f"repos/{repo}/contents/{clean}?ref={branch}")
+        payload: Dict[str, Any] = {
+            "message": message,
+            "content": base64.b64encode(content).decode("ascii"),
+            "branch": branch,
+        }
+        if existing and existing.get("sha"):
+            payload["sha"] = existing["sha"]
 
-    res = subprocess.run(
-        ["gh", "api", "--method", "PUT", f"repos/{repo}/contents/{clean}", "--input", "-"],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"gh api PUT {clean} failed: {res.stderr.strip()}")
+        res = subprocess.run(
+            ["gh", "api", "--method", "PUT", f"repos/{repo}/contents/{clean}", "--input", "-"],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode == 0:
+            return
+        last_err = (res.stderr + res.stdout).strip()
+        if attempt < retries - 1:
+            time.sleep(1.2 * (attempt + 1))
+    raise RuntimeError(f"gh api PUT {clean} failed: {last_err}")
 
 
 def pull_vault(vault_dir: Path, repo: str, branch: str, download_media: bool = True) -> int:
@@ -124,7 +137,7 @@ def pull_vault(vault_dir: Path, repo: str, branch: str, download_media: bool = T
     if raw_index:
         (vault_dir / "bugs" / "INDEX.md").write_bytes(raw_index)
 
-    state_obj = json.loads(raw_state.decode("utf-8"))
+    state_obj = json.loads(raw_state.decode("utf-8-sig"))
     bugs = [BugRecord.from_dict(item) for item in (state_obj.get("bugs") or []) if isinstance(item, dict)]
 
     downloaded_cnt = 0
@@ -153,7 +166,7 @@ def load_bugs(vault_dir: Path) -> Tuple[Dict[str, Any], List[BugRecord]]:
     state_file = vault_dir / "bugs" / "state.json"
     if not state_file.exists():
         return {"schema_version": 1, "next_bug_id": 1, "bugs": []}, []
-    raw = json.loads(state_file.read_text(encoding="utf-8"))
+    raw = json.loads(state_file.read_text(encoding="utf-8-sig"))
     bugs = [BugRecord.from_dict(item) for item in (raw.get("bugs") or []) if isinstance(item, dict)]
     return raw, bugs
 
