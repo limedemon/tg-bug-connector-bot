@@ -43,7 +43,7 @@ class BugStorage:
         with self._lock:
             if self.state_path.exists():
                 try:
-                    raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+                    raw = json.loads(self.state_path.read_text(encoding="utf-8-sig"))
                     self._apply_state_dict(raw)
                 except Exception:
                     pass
